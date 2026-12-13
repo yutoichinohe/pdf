@@ -21,12 +21,31 @@
 <!-- ホーム -->
 <section id="home">
   <div class="home-inner">
+    <button id="update" class="update" hidden>新しい版があります（タップで更新）</button>
     <label class="open-btn">
       PDFを開く
       <input id="file" type="file">
     </label>
     <p id="msg" class="msg"></p>
     <ul id="recent"></ul>
+
+    <section id="saved">
+      <div class="sec-head">
+        <span id="saved-title" class="sec-title">ローカルに保存済み</span>
+        <button id="saved-toggle" class="link">一覧</button>
+        <button id="saved-setup" class="link">上限</button>
+      </div>
+      <form id="saved-form" hidden>
+        <div class="limits">
+          <label>最大 <input id="lim-books" type="number" min="1" max="9999" step="1" inputmode="numeric"> 冊</label>
+          <label><input id="lim-gb" type="number" min="0.1" step="0.1" inputmode="decimal"> GB まで</label>
+          <button type="submit" class="pill">保存</button>
+        </div>
+        <p id="storage-info" class="shelf-msg"></p>
+      </form>
+      <p id="saved-msg" class="shelf-msg"></p>
+      <ul id="saved-list" hidden></ul>
+    </section>
 
     <section id="shelf">
       <div class="shelf-head">
@@ -45,6 +64,17 @@
     </section>
   </div>
 </section>
+
+<!-- ダウンロードの進み具合 -->
+<div id="dl" hidden>
+  <div class="dl-row">
+    <span id="dl-name"></span>
+    <span id="dl-pct"></span>
+    <button id="dl-cancel" class="link">キャンセル</button>
+  </div>
+  <div class="dl-track"><div id="dl-bar"></div></div>
+  <div id="dl-detail"></div>
+</div>
 
 <!-- リーダー -->
 <section id="reader" hidden>

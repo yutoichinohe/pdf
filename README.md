@@ -5,10 +5,11 @@ iPad / iPhone の「ファイル」から PDF を選んで、全画面で読む�
 
 ## 置き方（GitHub Pages）
 
-Mac のターミナルで、このフォルダの中の `publish.sh` を実行するだけです。
+Mac のターミナルで、`pdfreader` フォルダの親フォルダに移動して `publish.sh` を実行するだけです。
 
 ```sh
-bash ~/Downloads/pdfreader/publish.sh
+cd <pdfreader の親フォルダ>
+bash pdfreader/publish.sh
 ```
 
 - 初回は GitHub へのログインでブラウザが開きます（画面の8桁コードを貼り付ける）
@@ -28,9 +29,11 @@ bash ~/Downloads/pdfreader/publish.sh
 - 同じファイル（名前とサイズが同じ）を開くと、前回のページから再開
 - 「最近読んだもの」をタップすると、ファイルを選ばずにすぐ開く
   - 最近の本はアプリ専用の保存領域にコピーを置いている（「ファイル」アプリには何も作らない）
-  - 最大10冊・2GBまで。超えると古いものからコピーを消し、その本は「選び直し」表示になる
-    （タップするとファイル選択が開く。読んだ位置は残る）
-  - ✕ で一覧とコピーを削除。上限は `app.js` 冒頭付近の `LIBRARY` で変更できる
+  - 上限（初期値は10冊・2GB）を超えると、最後に読んだのが古いものからコピーを消す。
+    消えた本は「選び直し」または「Macから」表示になる（読んだ位置は残る）
+  - ✕ で一覧とコピーを削除
+- 「ローカルに保存済み」の「一覧」で保存中の本を一覧表示。タップで開く、「削除」でコピーだけ消す、「すべて削除」も可
+- 「上限」で保存する冊数と容量を変更できる（この端末が許す容量の目安も表示）
 - 読書中の操作
 
 | 操作 | 動作 |
@@ -56,7 +59,7 @@ Tailscale を使うので、外出先からでも取り込める（Mac が起き
 ### Mac 側（最初の1回）
 
 ```sh
-bash ~/Downloads/pdfreader/mac/install.sh ~/Books
+bash pdfreader/mac/install.sh ~/Books
 ```
 
 - `~/Books` が本棚フォルダになる（無ければ作る）。PDF はここに rsync やドラッグで入れる。サブフォルダも可
@@ -64,12 +67,12 @@ bash ~/Downloads/pdfreader/mac/install.sh ~/Books
 - 初回は Tailscale の HTTPS を有効にするリンクが出ることがある。開いて有効にしてから、もう一度実行する
 - 最後に表示される `https://〜.ts.net` が Mac のアドレス（クリップボードにもコピーされる）
 - 書類・デスクトップ・ダウンロード・iCloud Drive の中は macOS の保護で読めないことがあるので避ける
-- やめるときは `bash ~/Downloads/pdfreader/mac/uninstall.sh`（PDF は消えない）
+- やめるときは `bash pdfreader/mac/uninstall.sh`（PDF は消えない）
 
 ### iPad 側
 
 - ホーム画面の「Macの本棚」→「設定」に Mac のアドレスを貼り付けて保存
-- 一覧の本をタップすると、ダウンロードして開き、アプリ内に保存する（「保存済み」表示）
+- 一覧の本をタップすると、ダウンロードして開き、アプリ内に保存する（「保存済み」表示）。ダウンロード中は画面下に進み具合のバーと残り時間が出て、キャンセルもできる
 - 保存済みの本は Mac がオフでも読める。保存の上限を超えて消えた本は、タップすれば Mac から取り直す
 - 本が8冊以上あると絞り込み欄が出る（全フォルダから名前で探せる）
 - iPad と Mac の両方で Tailscale がオンになっている必要がある
@@ -83,8 +86,18 @@ bash ~/Downloads/pdfreader/mac/install.sh ~/Books
 
 ## 更新したとき
 
-ファイルを書き換えて push すると、次にアプリを開いたときに裏で新しい版を取得し、
-その次の起動から反映されます。すぐに反映させたい場合は、アプリを2回起動し直してください。
+更新分（`pdfreader-update.zip`）を受け取ったら、`pdfreader` の親フォルダで:
+
+```sh
+unzip -o ~/Downloads/pdfreader-update.zip && ditto pdfreader-update pdfreader
+bash pdfreader/publish.sh
+# mac/ 内が変わったときだけ
+bash pdfreader/mac/install.sh ~/Books
+```
+
+ホーム画面のアイコンは作り直さなくてよい。`publish.sh` で公開し直したあとアプリを開くと、
+裏で新しい版を取得し、ホーム画面の上に「新しい版があります（タップで更新）」が出る。タップすると切り替わる。
+（GitHub Pages の反映に1〜2分かかるので、出ないときは少し待ってから開き直す）
 
 ## 既知の制限
 

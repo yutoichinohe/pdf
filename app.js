@@ -49,7 +49,8 @@ const store = {
 
 // ---------- アプリ内の保存（最近読んだ本のコピー） ----------
 // 「ファイル」アプリには何も作らず、このアプリ専用の保存領域(IndexedDB)にだけ置く
-const LIBRARY = { maxBooks: 10, maxBytes: 2 * 1024 ** 3 }; // 最大10冊・2GB。超えたら古いものから消す
+// 保存の上限（ホーム画面の「上限」で変更可）。超えたら最後に読んだのが古いものから消す
+const LIBRARY = Object.assign({ maxBooks: 10, maxBytes: 2 * 1024 ** 3 }, store.get('library', {}));
 
 const db = {
   p: null,
@@ -96,7 +97,7 @@ async function keepCopy(key, blob) {
 
 async function trimLibrary(keepKey) {
   const list = store.get('recent', []);
-  let count = 0, bytes = 0;
+  let count = 0, bytes = 0, removed = 0;
   for (const r of list) {
     if (!r.cached) continue;
     if (r.key === keepKey || (count < LIBRARY.maxBooks && bytes + (r.bytes || 0) <= LIBRARY.maxBytes)) {
@@ -104,9 +105,11 @@ async function trimLibrary(keepKey) {
     } else {
       await db.del(r.key).catch(() => {});
       r.cached = false;
+      removed++;
     }
   }
   store.set('recent', list);
+  return removed;
 }
 
 async function removeRecent(key) {
@@ -156,14 +159,7 @@ function renderRecent() {
     li.append(n, p, x);
     recentList.append(li);
   }
-  const saved = list.filter((r) => r.cached);
-  if (saved.length) {
-    const mb = saved.reduce((a, r) => a + (r.bytes || 0), 0) / 1048576;
-    const foot = document.createElement('li');
-    foot.className = 'foot';
-    foot.textContent = `アプリ内に保存: ${saved.length}冊・${mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB'}（最大${LIBRARY.maxBooks}冊・${LIBRARY.maxBytes / 1024 ** 3} GB、古いものから自動で削除）`;
-    recentList.append(foot);
-  }
+  renderSaved();
 }
 
 function touchRecent() {
@@ -174,8 +170,8 @@ function touchRecent() {
   const old = list.find((r) => r.key === S.key) || {};
   const rest = list.filter((r) => r.key !== S.key);
   rest.unshift({ ...old, key: S.key, name: S.name, page, total: S.numPages, t: Date.now() });
-  for (const r of rest.slice(30)) if (r.cached) db.del(r.key).catch(() => {});
-  store.set('recent', rest.slice(0, 30));
+  // 履歴は30件まで。ただし保存済みの本は上限設定に任せて残す
+  store.set('recent', rest.filter((r, i) => i < 30 || r.cached));
 }
 
 let saveTimer = 0;
@@ -183,6 +179,89 @@ function savePosition() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(touchRecent, 300);
 }
+
+// ---------- ローカルに保存済み ----------
+const savedList = $('saved-list'), savedTitle = $('saved-title'), savedMsg = $('saved-msg');
+const savedForm = $('saved-form'), limBooks = $('lim-books'), limGb = $('lim-gb'), storageInfo = $('storage-info');
+
+function bytesText(bytes) {
+  const mb = bytes / 1048576;
+  return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+}
+
+function renderSaved() {
+  const saved = store.get('recent', []).filter((r) => r.cached);
+  const total = saved.reduce((a, r) => a + (r.bytes || 0), 0);
+  savedTitle.textContent = `ローカルに保存済み  ${saved.length}冊・${bytesText(total)}（上限 ${LIBRARY.maxBooks}冊・${+(LIBRARY.maxBytes / 1024 ** 3).toFixed(1)} GB）`;
+  const open = store.get('savedOpen', false);
+  $('saved-toggle').textContent = open ? '閉じる' : '一覧';
+  savedList.hidden = !open;
+  savedList.replaceChildren();
+  if (!open) return;
+  if (!saved.length) {
+    savedMsg.textContent = 'まだありません。開いた本はここに保存され、オフラインでも読めます';
+    return;
+  }
+  savedMsg.textContent = '';
+  for (const r of saved) { // 最後に読んだ順
+    const li = document.createElement('li');
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = r.name;
+    const i = document.createElement('span'); i.className = 'info';
+    i.textContent = `${r.page + 1} / ${r.total} · ${bytesText(r.bytes || 0)}`;
+    const d = document.createElement('button'); d.className = 'del'; d.textContent = '削除';
+    d.addEventListener('click', (e) => { e.stopPropagation(); deleteCopy(r.key); });
+    li.addEventListener('click', () => openRecent(r));
+    li.append(n, i, d);
+    savedList.append(li);
+  }
+  if (saved.length > 1) {
+    const li = document.createElement('li');
+    li.className = 'all';
+    const b = document.createElement('button'); b.className = 'link'; b.textContent = 'すべて削除';
+    b.addEventListener('click', async () => {
+      if (!confirm(`ローカルに保存した${saved.length}冊のコピーをすべて削除しますか？（読んだ位置とMacの本は残ります）`)) return;
+      for (const r of saved) await db.del(r.key).catch(() => {});
+      const list = store.get('recent', []);
+      for (const r of list) r.cached = false;
+      store.set('recent', list);
+      renderRecent();
+      renderShelf();
+    });
+    li.append(b);
+    savedList.append(li);
+  }
+}
+
+$('saved-toggle').addEventListener('click', () => {
+  store.set('savedOpen', !store.get('savedOpen', false));
+  renderSaved();
+});
+
+$('saved-setup').addEventListener('click', async () => {
+  savedForm.hidden = !savedForm.hidden;
+  if (savedForm.hidden) return;
+  limBooks.value = LIBRARY.maxBooks;
+  limGb.value = +(LIBRARY.maxBytes / 1024 ** 3).toFixed(1);
+  storageInfo.textContent = '';
+  try {
+    const { usage, quota } = await navigator.storage.estimate();
+    storageInfo.textContent = `このアプリの使用量 ${bytesText(usage || 0)}／この端末が許す上限の目安 ${bytesText(quota || 0)}`;
+  } catch {}
+});
+
+savedForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const books = Math.max(1, Math.round(Number(limBooks.value) || LIBRARY.maxBooks));
+  const gb = Math.max(0.1, Number(limGb.value) || LIBRARY.maxBytes / 1024 ** 3);
+  LIBRARY.maxBooks = books;
+  LIBRARY.maxBytes = Math.round(gb * 1024 ** 3);
+  store.set('library', { maxBooks: LIBRARY.maxBooks, maxBytes: LIBRARY.maxBytes });
+  const removed = await trimLibrary();
+  savedForm.hidden = true;
+  renderRecent();
+  renderShelf();
+  savedMsg.textContent = removed ? `上限に合わせて、古い${removed}冊のコピーを削除しました` : '上限を変更しました';
+});
 
 // ---------- Macの本棚 ----------
 const keyOf = (name, size) => name.normalize('NFC') + '|' + size;
@@ -232,7 +311,7 @@ async function loadShelf() {
     console.warn(e);
     shelfMsg.textContent = shelf.loaded
       ? 'Macに接続できません（前回の一覧を表示中）'
-      : 'Macに接続できません。Macが起きているか、iPadとMacのTailscaleがオンか確認してください';
+      : 'Macに接続できません。Macが起きているか、この端末とMacのTailscaleがオンか確認してください';
   } finally {
     clearTimeout(timer);
   }
@@ -258,12 +337,13 @@ function bookRow(b, saved, showPath) {
   const isSaved = saved.has(key);
   const title = (showPath ? b.path : b.name).replace(/\.pdf$/i, '');
   const li = shelfRow(isSaved ? 'book saved' : 'book', title,
-    (isSaved ? '保存済み · ' : '') + formatSize(b.size), () => openFromShelf(b));
+    (isSaved ? '保存済み · ' : '') + formatSize(b.size), null);
+  li.addEventListener('click', () => openFromShelf(b, li));
   if (isSaved) {
     const del = document.createElement('button');
     del.className = 'del';
     del.textContent = '削除';
-    del.setAttribute('aria-label', 'iPadに保存したコピーを削除');
+    del.setAttribute('aria-label', 'ローカルに保存したコピーを削除');
     del.addEventListener('click', (e) => { e.stopPropagation(); deleteCopy(key); });
     li.append(del);
   }
@@ -352,35 +432,85 @@ function formatSize(bytes) {
   return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb >= 10 ? Math.round(mb) + ' MB' : mb.toFixed(1) + ' MB';
 }
 
-async function openFromShelf(b) {
+// ダウンロードの進み具合（画面下のバーと、タップした行の背景で表示）
+const dl = {
+  box: $('dl'), name: $('dl-name'), pct: $('dl-pct'), bar: $('dl-bar'), detail: $('dl-detail'),
+  ctrl: null,
+};
+$('dl-cancel').addEventListener('click', () => dl.ctrl?.abort());
+
+function dlShow(label) {
+  dl.name.textContent = label;
+  dl.pct.textContent = '0%';
+  dl.bar.style.width = '0%';
+  dl.detail.textContent = '接続中…';
+  dl.box.hidden = false;
+  document.body.classList.add('downloading');
+}
+function dlHide(row) {
+  dl.box.hidden = true;
+  document.body.classList.remove('downloading');
+  if (row) { row.classList.remove('loading'); row.style.removeProperty('--p'); }
+}
+function dlProgress(got, total, t0, row) {
+  const ratio = total ? Math.min(1, got / total) : 0;
+  const pct = (ratio * 100).toFixed(0) + '%';
+  dl.pct.textContent = pct;
+  dl.bar.style.width = (ratio * 100).toFixed(1) + '%';
+  if (row) row.style.setProperty('--p', (ratio * 100).toFixed(1) + '%');
+  const sec = (performance.now() - t0) / 1000;
+  const speed = sec > 0.2 ? got / sec : 0;
+  const mb = (n) => (n / 1048576).toFixed(1);
+  let text = `${mb(got)} / ${mb(total)} MB`;
+  if (speed) {
+    text += ` · ${mb(speed)} MB/s`;
+    const left = (total - got) / speed;
+    if (left >= 1) text += ` · 残り約${left >= 60 ? Math.ceil(left / 60) + '分' : Math.ceil(left) + '秒'}`;
+  }
+  dl.detail.textContent = text;
+}
+
+async function openFromShelf(b, row = null) {
   if (shelf.busy) return;
   const key = keyOf(b.name, b.size);
   const rec = store.get('recent', []).find((r) => r.key === key);
   if (rec?.cached) { openRecent(rec); return; }
   shelf.busy = true;
   const label = b.name.replace(/\.pdf$/i, '');
-  msg.textContent = `ダウンロード中… ${label}`;
+  dl.ctrl = new AbortController();
+  dlShow(label);
+  if (row) row.classList.add('loading');
+  msg.textContent = '';
   try {
-    const res = await fetch(shelf.url + '/file?path=' + encodeURIComponent(b.path), { cache: 'no-store' });
+    const res = await fetch(shelf.url + '/file?path=' + encodeURIComponent(b.path), { cache: 'no-store', signal: dl.ctrl.signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const total = Number(res.headers.get('Content-Length')) || b.size;
     const reader = res.body.getReader();
     const chunks = [];
-    let got = 0, lastPct = -1;
+    const t0 = performance.now();
+    let got = 0, lastDraw = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value);
       got += value.length;
-      const pct = Math.floor((got / total) * 100);
-      if (pct !== lastPct) { lastPct = pct; msg.textContent = `ダウンロード中… ${label}  ${pct}%`; }
+      const now = performance.now();
+      if (now - lastDraw > 80) { lastDraw = now; dlProgress(got, total, t0, row); }
     }
+    dlProgress(got, total, t0, row);
+    dl.detail.textContent = '開いています…';
     const blob = new Blob(chunks, { type: 'application/pdf' });
     await openFile(blob, b.name, false);
   } catch (e) {
-    console.error(e);
-    msg.textContent = 'ダウンロードできませんでした: ' + (e?.message || e);
+    // 下のバーに結果を少しのあいだ出してから閉じる（一覧を下までスクロールしていても見えるように）
+    const aborted = e?.name === 'AbortError';
+    if (!aborted) console.error(e);
+    dl.pct.textContent = '';
+    dl.detail.textContent = aborted ? 'キャンセルしました' : 'ダウンロードできませんでした: ' + (e?.message || e);
+    await new Promise((r) => setTimeout(r, aborted ? 1000 : 3000));
   } finally {
+    dlHide(row);
+    dl.ctrl = null;
     shelf.busy = false;
   }
 }
@@ -426,7 +556,7 @@ function looksLikePdf(data) {
 }
 
 async function openFile(file, fileName = file.name, fromCache = false) {
-  fileName = fileName.normalize('NFC'); // Macのファイル名(濁点が分かれた形)とiPadのファイル名をそろえる
+  fileName = fileName.normalize('NFC'); // Macのファイル名(濁点が分かれた形)とiPhone・iPadのファイル名をそろえる
   msg.textContent = `読み込み中… ${fileName}（${(file.size / 1048576).toFixed(1)} MB）`;
   try {
     // iOSは選択したファイルを一時コピーとして渡し、時間が経つと消えることがあるため、最初に全体を読み込む
@@ -964,6 +1094,14 @@ document.addEventListener('visibilitychange', () => {
 
 renderRecent();
 loadShelf();
+
+// ---------- アプリの更新 ----------
+// 裏で新しい版を取得したら知らせる（読書中は邪魔しないよう、ホーム画面にだけ出す）
+const updateBtn = $('update');
+navigator.serviceWorker?.addEventListener('message', (e) => {
+  if (e.data?.type === 'update-ready') updateBtn.hidden = false;
+});
+updateBtn.addEventListener('click', () => location.reload());
 
 // テスト用フック
 window.__reader = { S, Z, go, jumpToPage, openFile, LIBRARY, db, shelf, loadShelf };
