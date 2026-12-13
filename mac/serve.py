@@ -43,7 +43,7 @@ def scan(root):
 
 
 def make_handler(root, origins):
-    root = os.path.realpath(root)
+    root = os.path.abspath(root)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = 'PDFShelf/1'
@@ -94,8 +94,8 @@ def make_handler(root, origins):
 
             if url.path == '/file':
                 rel = urllib.parse.parse_qs(url.query).get('path', [''])[0]
-                full = os.path.realpath(os.path.join(root, rel))
-                # 本棚フォルダの外は読ませない
+                # 本棚フォルダの外は読ませない（「..」などで外に出るパスを拒否。本棚内に置いたシンボリックリンクは可）
+                full = os.path.abspath(os.path.join(root, rel))
                 if not rel or os.path.commonpath([root, full]) != root or not full.lower().endswith('.pdf'):
                     return self.fail(400, 'bad path')
                 try:

@@ -188,7 +188,7 @@ function savePosition() {
 const keyOf = (name, size) => name.normalize('NFC') + '|' + size;
 const shelfUrlInput = $('shelf-url'), shelfForm = $('shelf-form'), shelfMsg = $('shelf-msg');
 const shelfList = $('shelf-list'), shelfFilter = $('shelf-filter');
-const shelf = { url: store.get('macUrl', ''), books: [], busy: false, loaded: false };
+const shelf = { url: store.get('macUrl', ''), books: [], busy: false, loaded: false, dir: store.get('shelfDir', '') };
 
 function normalizeUrl(u) {
   u = u.trim().replace(/\/+$/, '');
@@ -240,34 +240,111 @@ async function loadShelf() {
   renderRecent();
 }
 
+const collator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' }); // 2巻 < 10巻 の順に並べる
+const dirOf = (path) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+
+function shelfRow(cls, text, info, onClick) {
+  const li = document.createElement('li');
+  if (cls) li.className = cls;
+  const n = document.createElement('span'); n.className = 'name'; n.textContent = text;
+  const i = document.createElement('span'); i.className = 'info'; i.textContent = info;
+  li.append(n, i);
+  if (onClick) li.addEventListener('click', onClick);
+  return li;
+}
+
+function bookRow(b, saved, showPath) {
+  const key = keyOf(b.name, b.size);
+  const isSaved = saved.has(key);
+  const title = (showPath ? b.path : b.name).replace(/\.pdf$/i, '');
+  const li = shelfRow(isSaved ? 'book saved' : 'book', title,
+    (isSaved ? '保存済み · ' : '') + formatSize(b.size), () => openFromShelf(b));
+  if (isSaved) {
+    const del = document.createElement('button');
+    del.className = 'del';
+    del.textContent = '削除';
+    del.setAttribute('aria-label', 'iPadに保存したコピーを削除');
+    del.addEventListener('click', (e) => { e.stopPropagation(); deleteCopy(key); });
+    li.append(del);
+  }
+  return li;
+}
+
+async function deleteCopy(key) {
+  await db.del(key).catch(() => {});
+  patchRecent(key, { cached: false }); // 読んだ位置は残す
+  renderShelf();
+  renderRecent();
+}
+
+function renderBreadcrumb() {
+  const bc = document.createElement('li');
+  bc.className = 'crumbs';
+  const parts = shelf.dir ? shelf.dir.split('/') : [];
+  const mk = (label, dir) => {
+    const a = document.createElement('button');
+    a.className = 'crumb';
+    a.textContent = label;
+    a.addEventListener('click', () => setShelfDir(dir));
+    return a;
+  };
+  bc.append(mk('本棚', ''));
+  parts.forEach((p, i) => {
+    const sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '›';
+    bc.append(sep, mk(p, parts.slice(0, i + 1).join('/')));
+  });
+  return bc;
+}
+
+function setShelfDir(dir) {
+  shelf.dir = dir;
+  store.set('shelfDir', dir);
+  shelfFilter.value = '';
+  renderShelf();
+}
+
 function renderShelf() {
   const q = shelfFilter.value.trim().toLowerCase();
-  shelfFilter.hidden = shelf.books.length < 12;
+  shelfFilter.hidden = shelf.books.length < 8;
   const saved = new Set(store.get('recent', []).filter((r) => r.cached).map((r) => r.key));
   shelfList.replaceChildren();
-  let lastDir = null;
-  for (const b of shelf.books) {
-    if (q && !b.path.toLowerCase().includes(q)) continue;
-    const dir = b.path.includes('/') ? b.path.slice(0, b.path.lastIndexOf('/')) : '';
-    if (dir !== lastDir) {
-      lastDir = dir;
-      if (dir) {
-        const h = document.createElement('li');
-        h.className = 'dir';
-        h.textContent = dir;
-        shelfList.append(h);
-      }
-    }
-    const isSaved = saved.has(keyOf(b.name, b.size));
-    const li = document.createElement('li');
-    if (isSaved) li.className = 'saved';
-    const n = document.createElement('span'); n.className = 'name'; n.textContent = b.name.replace(/\.pdf$/i, '');
-    const i = document.createElement('span'); i.className = 'info';
-    i.textContent = (isSaved ? '保存済み · ' : '') + formatSize(b.size);
-    li.append(n, i);
-    li.addEventListener('click', () => openFromShelf(b));
-    shelfList.append(li);
+  if (!shelf.books.length) return;
+
+  // 絞り込み中は、全フォルダから名前で探してパス付きで並べる
+  if (q) {
+    const hits = shelf.books.filter((b) => b.path.toLowerCase().includes(q))
+      .sort((a, b) => collator.compare(a.path, b.path));
+    for (const b of hits.slice(0, 300)) shelfList.append(bookRow(b, saved, true));
+    if (!hits.length) shelfList.append(shelfRow('empty', '見つかりません', ''));
+    return;
   }
+
+  // 今いるフォルダが無くなっていたら一番上へ
+  if (shelf.dir && !shelf.books.some((b) => (b.path + '/').startsWith(shelf.dir + '/'))) shelf.dir = '';
+  shelfList.append(renderBreadcrumb());
+
+  const prefix = shelf.dir ? shelf.dir + '/' : '';
+  const folders = new Map(); // 直下のフォルダ名 -> { count, saved }
+  const files = [];
+  for (const b of shelf.books) {
+    if (!b.path.startsWith(prefix)) continue;
+    const rest = b.path.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    if (slash === -1) { files.push(b); continue; }
+    const name = rest.slice(0, slash);
+    const f = folders.get(name) || { count: 0, saved: 0 };
+    f.count++;
+    if (saved.has(keyOf(b.name, b.size))) f.saved++;
+    folders.set(name, f);
+  }
+  if (shelf.dir) shelfList.append(shelfRow('folder up', '‹ 上のフォルダへ', '', () => setShelfDir(dirOf(shelf.dir))));
+  for (const name of [...folders.keys()].sort(collator.compare)) {
+    const f = folders.get(name);
+    shelfList.append(shelfRow('folder', name, (f.saved ? `保存済み ${f.saved} · ` : '') + `${f.count}冊 ›`,
+      () => setShelfDir(prefix + name)));
+  }
+  files.sort((a, b) => collator.compare(a.name, b.name));
+  for (const b of files) shelfList.append(bookRow(b, saved, false));
 }
 
 function formatSize(bytes) {
