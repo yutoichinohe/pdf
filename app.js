@@ -1096,12 +1096,53 @@ renderRecent();
 loadShelf();
 
 // ---------- アプリの更新 ----------
-// 裏で新しい版を取得したら知らせる（読書中は邪魔しないよう、ホーム画面にだけ出す）
-const updateBtn = $('update');
-navigator.serviceWorker?.addEventListener('message', (e) => {
+// iOSはホーム画面のアプリを終了させずに再開するので、起動時だけでなく、アプリに戻ってきたときにも新しい版を確認する。
+// 新しい版が入ったら、ホーム画面に「新しい版があります」を出す（読書中は邪魔しない）。
+const updateBtn = $('update'), verEl = $('ver'), checkBtn = $('check-update');
+const sw = navigator.serviceWorker;
+const hadController = !!sw?.controller;
+
+function askVersion() { sw?.controller?.postMessage({ type: 'version' }); }
+
+sw?.addEventListener('message', (e) => {
   if (e.data?.type === 'update-ready') updateBtn.hidden = false;
+  if (e.data?.type === 'version') verEl.textContent = '版 ' + e.data.version;
+});
+// 新しい版のサービスワーカーが有効になった＝新しい版が届いた
+sw?.addEventListener('controllerchange', () => {
+  if (hadController) updateBtn.hidden = false;
+  askVersion();
 });
 updateBtn.addEventListener('click', () => location.reload());
+
+let checkPromise = null;
+function checkForUpdate(manual = false) {
+  if (!sw) return;
+  if (manual) checkBtn.textContent = '確認中…';
+  // 確認中にもう一度呼ばれたら、同じ確認の結果を使う
+  checkPromise ||= (async () => {
+    try {
+      const reg = await sw.getRegistration();
+      await reg?.update();
+      return { ok: true, incoming: !!(reg?.installing || reg?.waiting) };
+    } catch {
+      return { ok: false };
+    } finally {
+      setTimeout(() => { checkPromise = null; }, 0);
+    }
+  })();
+  checkPromise.then((r) => {
+    if (!manual) return;
+    checkBtn.textContent = !r.ok ? '確認できませんでした'
+      : r.incoming ? '新しい版を取り込み中…'
+      : updateBtn.hidden ? '最新です' : '新しい版があります';
+    setTimeout(() => { checkBtn.textContent = '更新を確認'; }, 2500);
+  });
+}
+checkBtn.addEventListener('click', () => checkForUpdate(true));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
+askVersion();
+checkForUpdate();
 
 // テスト用フック
 window.__reader = { S, Z, go, jumpToPage, openFile, LIBRARY, db, shelf, loadShelf };

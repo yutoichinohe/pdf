@@ -36,6 +36,10 @@ USER_NAME="$(gh api user -q .login)"
 
 # 4. コミットして push
 if [ ! -d .git ]; then git init -q -b main; fi
+# 版の番号を付ける（sw.js が変わることで、iPhone/iPad 側が新しい版を確実に取り込む）
+STAMP="$(date '+%Y%m%d-%H%M')"
+perl -pi -e "s/^const VERSION = '.*?';/const VERSION = '$STAMP';/" sw.js
+say "版 $STAMP として公開します"
 git add -A
 git -c user.name="$USER_NAME" -c user.email="$USER_NAME@users.noreply.github.com" \
   commit -q -m "PDF reader $(date '+%Y-%m-%d %H:%M')" || true

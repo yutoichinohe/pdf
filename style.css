@@ -367,3 +367,7 @@ body.downloading #home { padding-bottom: calc(env(safe-area-inset-bottom) + 110p
 #saved #saved-list { flex: 0 1 auto; min-height: 0; }
 #shelf { flex: 1 0 45vh; }
 #recent, #saved #saved-list { max-height: min(20vh, 230px); }
+
+/* 版の表示 */
+.ver-row { flex: none; display: flex; justify-content: flex-end; align-items: baseline; gap: 12px; padding: 8px 4px 0; font-size: 11px; color: #555; }
+.ver-row .link { font-size: 11px; }
