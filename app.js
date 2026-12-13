@@ -116,7 +116,12 @@ async function removeRecent(key) {
 }
 
 async function openRecent(r) {
-  if (!r.cached) { fileInput.click(); return; } // コピーが無いものは選び直し
+  if (!r.cached) {
+    // コピーが無いもの：Macの本棚にあればそこから取り直し、無ければファイルを選び直し
+    const onMac = shelf.books.find((b) => keyOf(b.name, b.size) === r.key);
+    if (onMac) openFromShelf(onMac); else fileInput.click();
+    return;
+  }
   msg.textContent = '読み込み中…';
   try {
     const blob = await db.get(r.key);
@@ -143,7 +148,8 @@ function renderRecent() {
     li.className = r.cached ? 'saved' : 'gone';
     const n = document.createElement('span'); n.className = 'name'; n.textContent = r.name;
     const p = document.createElement('span'); p.className = 'pos';
-    p.textContent = (r.cached ? '' : '選び直し · ') + `${r.page + 1} / ${r.total}`;
+    const onMac = !r.cached && shelf.books.some((b) => keyOf(b.name, b.size) === r.key);
+    p.textContent = (r.cached ? '' : onMac ? 'Macから · ' : '選び直し · ') + `${r.page + 1} / ${r.total}`;
     const x = document.createElement('button'); x.className = 'del'; x.textContent = '✕'; x.setAttribute('aria-label', '一覧から削除');
     x.addEventListener('click', (e) => { e.stopPropagation(); removeRecent(r.key); });
     li.addEventListener('click', () => openRecent(r));
@@ -176,6 +182,130 @@ let saveTimer = 0;
 function savePosition() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(touchRecent, 300);
+}
+
+// ---------- Macの本棚 ----------
+const keyOf = (name, size) => name.normalize('NFC') + '|' + size;
+const shelfUrlInput = $('shelf-url'), shelfForm = $('shelf-form'), shelfMsg = $('shelf-msg');
+const shelfList = $('shelf-list'), shelfFilter = $('shelf-filter');
+const shelf = { url: store.get('macUrl', ''), books: [], busy: false, loaded: false };
+
+function normalizeUrl(u) {
+  u = u.trim().replace(/\/+$/, '');
+  if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+  return u;
+}
+
+$('shelf-setup').addEventListener('click', () => {
+  shelfForm.hidden = !shelfForm.hidden;
+  shelfUrlInput.value = shelf.url;
+  if (!shelfForm.hidden) shelfUrlInput.focus();
+});
+$('shelf-reload').addEventListener('click', () => loadShelf());
+shelfForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  shelf.url = normalizeUrl(shelfUrlInput.value);
+  store.set('macUrl', shelf.url);
+  shelfForm.hidden = true;
+  loadShelf();
+});
+shelfFilter.addEventListener('input', () => renderShelf());
+
+async function loadShelf() {
+  if (!shelf.url) {
+    shelf.books = [];
+    renderShelf();
+    shelfMsg.textContent = '「設定」でMacのアドレスを入れると、Macの本棚フォルダのPDFがここに並びます';
+    return;
+  }
+  shelfMsg.textContent = '読み込み中…';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(shelf.url + '/list', { signal: ctrl.signal, cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const j = await res.json();
+    shelf.books = j.books || [];
+    shelf.loaded = true;
+    shelfMsg.textContent = shelf.books.length ? '' : '本棚フォルダにPDFがありません';
+  } catch (e) {
+    console.warn(e);
+    shelfMsg.textContent = shelf.loaded
+      ? 'Macに接続できません（前回の一覧を表示中）'
+      : 'Macに接続できません。Macが起きているか、iPadとMacのTailscaleがオンか確認してください';
+  } finally {
+    clearTimeout(timer);
+  }
+  renderShelf();
+  renderRecent();
+}
+
+function renderShelf() {
+  const q = shelfFilter.value.trim().toLowerCase();
+  shelfFilter.hidden = shelf.books.length < 12;
+  const saved = new Set(store.get('recent', []).filter((r) => r.cached).map((r) => r.key));
+  shelfList.replaceChildren();
+  let lastDir = null;
+  for (const b of shelf.books) {
+    if (q && !b.path.toLowerCase().includes(q)) continue;
+    const dir = b.path.includes('/') ? b.path.slice(0, b.path.lastIndexOf('/')) : '';
+    if (dir !== lastDir) {
+      lastDir = dir;
+      if (dir) {
+        const h = document.createElement('li');
+        h.className = 'dir';
+        h.textContent = dir;
+        shelfList.append(h);
+      }
+    }
+    const isSaved = saved.has(keyOf(b.name, b.size));
+    const li = document.createElement('li');
+    if (isSaved) li.className = 'saved';
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = b.name.replace(/\.pdf$/i, '');
+    const i = document.createElement('span'); i.className = 'info';
+    i.textContent = (isSaved ? '保存済み · ' : '') + formatSize(b.size);
+    li.append(n, i);
+    li.addEventListener('click', () => openFromShelf(b));
+    shelfList.append(li);
+  }
+}
+
+function formatSize(bytes) {
+  const mb = bytes / 1048576;
+  return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb >= 10 ? Math.round(mb) + ' MB' : mb.toFixed(1) + ' MB';
+}
+
+async function openFromShelf(b) {
+  if (shelf.busy) return;
+  const key = keyOf(b.name, b.size);
+  const rec = store.get('recent', []).find((r) => r.key === key);
+  if (rec?.cached) { openRecent(rec); return; }
+  shelf.busy = true;
+  const label = b.name.replace(/\.pdf$/i, '');
+  msg.textContent = `ダウンロード中… ${label}`;
+  try {
+    const res = await fetch(shelf.url + '/file?path=' + encodeURIComponent(b.path), { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const total = Number(res.headers.get('Content-Length')) || b.size;
+    const reader = res.body.getReader();
+    const chunks = [];
+    let got = 0, lastPct = -1;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      const pct = Math.floor((got / total) * 100);
+      if (pct !== lastPct) { lastPct = pct; msg.textContent = `ダウンロード中… ${label}  ${pct}%`; }
+    }
+    const blob = new Blob(chunks, { type: 'application/pdf' });
+    await openFile(blob, b.name, false);
+  } catch (e) {
+    console.error(e);
+    msg.textContent = 'ダウンロードできませんでした: ' + (e?.message || e);
+  } finally {
+    shelf.busy = false;
+  }
 }
 
 // ---------- 開く / 閉じる ----------
@@ -219,6 +349,7 @@ function looksLikePdf(data) {
 }
 
 async function openFile(file, fileName = file.name, fromCache = false) {
+  fileName = fileName.normalize('NFC'); // Macのファイル名(濁点が分かれた形)とiPadのファイル名をそろえる
   msg.textContent = `読み込み中… ${fileName}（${(file.size / 1048576).toFixed(1)} MB）`;
   try {
     // iOSは選択したファイルを一時コピーとして渡し、時間が経つと消えることがあるため、最初に全体を読み込む
@@ -240,7 +371,7 @@ async function openFile(file, fileName = file.name, fromCache = false) {
     S.doc = doc;
     S.loading = loading;
     S.name = fileName.replace(/\.pdf$/i, '');
-    S.key = fileName + '|' + file.size;
+    S.key = keyOf(fileName, file.size);
     S.numPages = doc.numPages;
     const p1 = await doc.getPage(1);
     const vp = p1.getViewport({ scale: 1 });
@@ -294,6 +425,7 @@ $('close').addEventListener('click', () => {
   reader.hidden = true;
   home.hidden = false;
   renderRecent();
+  renderShelf();
 });
 
 // ---------- レイアウト ----------
@@ -748,9 +880,13 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 
-document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(saveTimer); touchRecent(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { clearTimeout(saveTimer); touchRecent(); }
+  else if (!home.hidden) loadShelf(); // ホーム画面に戻ってきたら本棚を更新
+});
 
 renderRecent();
+loadShelf();
 
 // テスト用フック
-window.__reader = { S, Z, go, jumpToPage, openFile, LIBRARY, db };
+window.__reader = { S, Z, go, jumpToPage, openFile, LIBRARY, db, shelf, loadShelf };

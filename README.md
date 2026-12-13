@@ -48,6 +48,32 @@ bash ~/Downloads/pdfreader/publish.sh
   最後に使った設定が次の新しい本の初期値になる
 - 見開きは、iPad を横向きにしてページが縦長のときだけ。1ページ目（表紙）は単独で表示する
 
+## Macの本棚（Mac のフォルダから直接取り込む）
+
+AirDrop や iCloud を通さず、Mac の決まったフォルダに入れた PDF を iPad のアプリから直接取り込む仕組み。
+Tailscale を使うので、外出先からでも取り込める（Mac が起きている必要はある）。
+
+### Mac 側（最初の1回）
+
+```sh
+bash ~/Downloads/pdfreader/mac/install.sh ~/Books
+```
+
+- `~/Books` が本棚フォルダになる（無ければ作る）。PDF はここに rsync やドラッグで入れる。サブフォルダも可
+- ログイン時に自動で起動する小さなサーバーを登録し、`tailscale serve` で自分の Tailscale ネットワークにだけ公開する
+- 初回は Tailscale の HTTPS を有効にするリンクが出ることがある。開いて有効にしてから、もう一度実行する
+- 最後に表示される `https://〜.ts.net` が Mac のアドレス（クリップボードにもコピーされる）
+- 書類・デスクトップ・ダウンロード・iCloud Drive の中は macOS の保護で読めないことがあるので避ける
+- やめるときは `bash ~/Downloads/pdfreader/mac/uninstall.sh`（PDF は消えない）
+
+### iPad 側
+
+- ホーム画面の「Macの本棚」→「設定」に Mac のアドレスを貼り付けて保存
+- 一覧の本をタップすると、ダウンロードして開き、アプリ内に保存する（「保存済み」表示）
+- 保存済みの本は Mac がオフでも読める。保存の上限を超えて消えた本は、タップすれば Mac から取り直す
+- 本が12冊以上あると絞り込み欄が出る
+- iPad と Mac の両方で Tailscale がオンになっている必要がある
+
 ## 仕組み
 
 - 描画は [PDF.js](https://github.com/mozilla/pdf.js)（`vendor/` に同梱、Apache-2.0）
