@@ -84,11 +84,45 @@ fileInput.addEventListener('change', async () => {
   if (f) openFile(f);
 });
 
+// 外付けドライブなどで一括読み込みに失敗する場合に備えて、読み方を順に試す
+async function readFile(file) {
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch (e1) {
+    console.warn('arrayBuffer failed', e1);
+    try {
+      const buf = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+        r.readAsArrayBuffer(file);
+      });
+      return new Uint8Array(buf);
+    } catch (e2) {
+      console.warn('FileReader failed', e2);
+      const out = new Uint8Array(file.size);
+      const CHUNK = 8 * 1048576;
+      for (let pos = 0; pos < file.size; pos += CHUNK) {
+        const part = new Uint8Array(await file.slice(pos, Math.min(pos + CHUNK, file.size)).arrayBuffer());
+        out.set(part, pos);
+        msg.textContent = `読み込み中… ${Math.round((pos + part.length) / file.size * 100)}%`;
+      }
+      return out;
+    }
+  }
+}
+
+function looksLikePdf(data) {
+  const head = new TextDecoder('latin1').decode(data.subarray(0, 1024));
+  return head.includes('%PDF');
+}
+
 async function openFile(file) {
-  msg.textContent = '読み込み中…';
+  msg.textContent = `読み込み中… ${file.name}（${(file.size / 1048576).toFixed(1)} MB）`;
   try {
     // iOSは選択したファイルを一時コピーとして渡し、時間が経つと消えることがあるため、最初に全体を読み込む
-    const data = new Uint8Array(await file.arrayBuffer());
+    const data = await readFile(file);
+    if (!looksLikePdf(data)) throw new Error('PDFファイルではないようです');
     const loading = pdfjsLib.getDocument({
       data,
       cMapUrl: vendor('cmaps/'),
@@ -128,7 +162,7 @@ async function openFile(file) {
     savePosition();
   } catch (e) {
     console.error(e);
-    msg.textContent = '開けませんでした: ' + (e?.message || e);
+    msg.textContent = '開けませんでした: ' + (e?.name && e.name !== 'Error' ? e.name + ' ' : '') + (e?.message || e);
   }
 }
 
