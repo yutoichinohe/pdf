@@ -17,6 +17,17 @@ html, body {
 
 [hidden] { display: none !important; }
 
+#statusbar-bg {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-top);
+  background: #000;
+  z-index: 10;
+  pointer-events: none;
+}
+
 button {
   font: inherit;
   color: inherit;
