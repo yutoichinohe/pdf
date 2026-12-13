@@ -74,8 +74,16 @@ button {
   color: #aaa;
 }
 #recent li .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#recent li { align-items: center; cursor: pointer; }
+#recent li .name { flex: 1; min-width: 0; }
 #recent li .pos { flex: none; color: #666; font-variant-numeric: tabular-nums; }
-#recent .head { color: #555; font-size: 12px; border: 0; padding-bottom: 4px; }
+#recent li.saved { color: #ddd; }
+#recent li.saved:active { background: #1c1c1e; }
+#recent li.gone .name { color: #666; }
+#recent li .del { flex: none; color: #555; font-size: 13px; padding: 4px 2px 4px 10px; }
+#recent .head, #recent .foot { color: #555; font-size: 12px; border: 0; cursor: default; }
+#recent .head { padding-bottom: 4px; }
+#recent .foot { padding-top: 12px; }
 
 /* ---------- リーダー ---------- */
 #reader { position: fixed; inset: 0; }
