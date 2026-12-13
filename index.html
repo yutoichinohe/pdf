@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PDF">
+<meta name="theme-color" content="#000000">
+<title>PDF</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ホーム -->
+<section id="home">
+  <div class="home-inner">
+    <label class="open-btn">
+      PDFを開く
+      <input id="file" type="file" accept="application/pdf,.pdf">
+    </label>
+    <p id="msg" class="msg"></p>
+    <ul id="recent"></ul>
+  </div>
+</section>
+
+<!-- リーダー -->
+<section id="reader" hidden>
+  <div id="stage"></div>
+  <div id="spinner" hidden>…</div>
+
+  <header id="topbar" class="bar">
+    <button id="close" class="icon" aria-label="閉じる">✕</button>
+    <div id="title"></div>
+    <button id="dir" class="pill"></button>
+    <button id="spread" class="pill"></button>
+  </header>
+
+  <div id="preview" hidden>
+    <canvas id="preview-canvas"></canvas>
+    <div id="preview-label"></div>
+  </div>
+
+  <footer id="bottombar" class="bar">
+    <button id="back" class="pill" hidden></button>
+    <input id="slider" type="range" min="0" max="0" step="1" value="0">
+    <div id="pagelabel"></div>
+  </footer>
+</section>
+
+<script type="module" src="app.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+</script>
+</body>
+</html>

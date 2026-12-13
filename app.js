@@ -1,0 +1,613 @@
+// 読むことだけに特化したPDFリーダー
+import * as pdfjsLib from './vendor/pdf.min.mjs';
+
+const vendor = (p) => new URL('./vendor/' + p, import.meta.url).href;
+pdfjsLib.GlobalWorkerOptions.workerSrc = vendor('pdf.worker.min.mjs');
+
+// ---------- 設定値 ----------
+const MAX_CANVAS_PIXELS = 16_000_000; // iOS Safariのcanvas上限(約16.7M)より少し下
+const KEEP_BEHIND = 2;  // 前に保持するユニット数
+const KEEP_AHEAD = 3;   // 先読みするユニット数
+const TAP_EDGE = 0.3;   // 画面の左右何割をめくりゾーンにするか
+const DOUBLE_TAP_MS = 260;
+
+// ---------- 要素 ----------
+const $ = (id) => document.getElementById(id);
+const home = $('home'), reader = $('reader'), stage = $('stage'), spinner = $('spinner');
+const fileInput = $('file'), msg = $('msg'), recentList = $('recent');
+const slider = $('slider'), pageLabel = $('pagelabel'), backBtn = $('back');
+const dirBtn = $('dir'), spreadBtn = $('spread'), titleEl = $('title');
+const preview = $('preview'), previewCanvas = $('preview-canvas'), previewLabel = $('preview-label');
+
+// ---------- 状態 ----------
+const S = {
+  doc: null,
+  key: null,
+  name: '',
+  numPages: 0,
+  firstPageSize: null,   // [w, h] (pt)
+  units: [],             // 表示単位: [[0],[1,2],...]
+  pageToUnit: [],
+  unit: 0,
+  rtl: true,
+  spread: 'auto',        // 'auto' | 'off'
+  cover: true,           // 見開き時に1ページ目を単独表示
+  cache: new Map(),      // unitIndex -> { el, canvases, hires }
+  queue: [],
+  running: false,
+  active: null,          // { unit, task }
+  backPage: null,
+  layoutKey: '',
+};
+const Z = { s: 1, x: 0, y: 0 }; // ズーム状態
+
+// ---------- 保存 ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+function renderRecent() {
+  const list = store.get('recent', []);
+  recentList.replaceChildren();
+  if (!list.length) return;
+  const head = document.createElement('li');
+  head.className = 'head';
+  head.textContent = '最近読んだもの（同じファイルを開くと続きから）';
+  recentList.append(head);
+  for (const r of list.slice(0, 15)) {
+    const li = document.createElement('li');
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = r.name;
+    const p = document.createElement('span'); p.className = 'pos'; p.textContent = `${r.page + 1} / ${r.total}`;
+    li.append(n, p);
+    recentList.append(li);
+  }
+}
+
+let saveTimer = 0;
+function savePosition() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    if (!S.key) return;
+    const page = S.units[S.unit]?.[0] ?? 0;
+    store.set('doc:' + S.key, { page, rtl: S.rtl, spread: S.spread, cover: S.cover });
+    const list = store.get('recent', []).filter((r) => r.key !== S.key);
+    list.unshift({ key: S.key, name: S.name, page, total: S.numPages, t: Date.now() });
+    store.set('recent', list.slice(0, 30));
+  }, 300);
+}
+
+// ---------- 開く / 閉じる ----------
+fileInput.addEventListener('change', async () => {
+  const f = fileInput.files?.[0];
+  fileInput.value = '';
+  if (f) openFile(f);
+});
+
+async function openFile(file) {
+  msg.textContent = '読み込み中…';
+  try {
+    // iOSは選択したファイルを一時コピーとして渡し、時間が経つと消えることがあるため、最初に全体を読み込む
+    const data = new Uint8Array(await file.arrayBuffer());
+    const loading = pdfjsLib.getDocument({
+      data,
+      cMapUrl: vendor('cmaps/'),
+      cMapPacked: true,
+      standardFontDataUrl: vendor('standard_fonts/'),
+      wasmUrl: vendor('wasm/'),
+      iccUrl: vendor('iccs/'),
+      isEvalSupported: false,
+      enableXfa: false,
+    });
+    const doc = await loading.promise;
+
+    closeDoc();
+    S.doc = doc;
+    S.loading = loading;
+    S.name = file.name.replace(/\.pdf$/i, '');
+    S.key = file.name + '|' + file.size;
+    S.numPages = doc.numPages;
+    const p1 = await doc.getPage(1);
+    const vp = p1.getViewport({ scale: 1 });
+    S.firstPageSize = [vp.width, vp.height];
+
+    const saved = store.get('doc:' + S.key, null);
+    const defaults = store.get('defaults', { rtl: true, spread: 'auto', cover: true });
+    S.rtl = saved?.rtl ?? defaults.rtl;
+    S.spread = saved?.spread ?? defaults.spread;
+    S.cover = saved?.cover ?? defaults.cover;
+    const startPage = Math.min(saved?.page ?? 0, S.numPages - 1);
+
+    msg.textContent = '';
+    titleEl.textContent = S.name;
+    home.hidden = true;
+    reader.hidden = false;
+    reader.classList.remove('ui');
+    S.backPage = null;
+    layout(startPage, true);
+    savePosition();
+  } catch (e) {
+    console.error(e);
+    msg.textContent = '開けませんでした: ' + (e?.message || e);
+  }
+}
+
+function closeDoc() {
+  cancelActive();
+  for (const c of S.cache.values()) freeEntry(c);
+  S.cache.clear();
+  S.queue = [];
+  stage.replaceChildren();
+  if (S.loading) { S.loading.destroy().catch(() => {}); S.loading = null; }
+  S.doc = null;
+  S.key = null;
+  S.layoutKey = '';
+  resetZoom(false);
+}
+
+$('close').addEventListener('click', () => {
+  savePosition();
+  closeDoc();
+  reader.hidden = true;
+  home.hidden = false;
+  renderRecent();
+});
+
+// ---------- レイアウト ----------
+function stageSize() { return [stage.clientWidth, stage.clientHeight]; }
+
+function isSpread() {
+  if (S.spread === 'off') return false;
+  const [W, H] = stageSize();
+  const [pw, ph] = S.firstPageSize || [1, 1.4];
+  // 横長画面で、かつ縦長のページのときだけ見開き
+  return W > H && ph > pw;
+}
+
+function buildUnits() {
+  const n = S.numPages, units = [];
+  if (!isSpread()) {
+    for (let i = 0; i < n; i++) units.push([i]);
+  } else {
+    let i = 0;
+    if (S.cover && n > 0) { units.push([0]); i = 1; }
+    for (; i < n; i += 2) units.push(i + 1 < n ? [i, i + 1] : [i]);
+  }
+  S.units = units;
+  S.pageToUnit = new Array(n);
+  units.forEach((u, idx) => u.forEach((p) => (S.pageToUnit[p] = idx)));
+}
+
+function layout(page, force = false) {
+  const [W, H] = stageSize();
+  const key = [W, H, devicePixelRatio, S.rtl, S.spread, S.cover].join(',');
+  if (!force && key === S.layoutKey) return;
+  S.layoutKey = key;
+  cancelActive();
+  for (const c of S.cache.values()) freeEntry(c);
+  S.cache.clear();
+  stage.replaceChildren();
+  resetZoom(false);
+  buildUnits();
+  S.unit = S.pageToUnit[page] ?? 0;
+  slider.max = String(S.numPages - 1);
+  slider.classList.toggle('rtl', S.rtl);
+  updateButtons();
+  show();
+  plan();
+}
+
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (S.doc) layout(S.units[S.unit]?.[0] ?? 0);
+  }, 150);
+});
+
+// ---------- 描画 ----------
+function freeEntry(c) {
+  for (const cv of c.canvases) { cv.width = 0; cv.height = 0; } // Safariのcanvasメモリを確実に解放
+  c.el.remove();
+}
+
+function cancelActive() {
+  if (S.active) { try { S.active.task.cancel(); } catch {} S.active = null; }
+}
+
+function wantedUnits() {
+  const u = S.unit, n = S.units.length, w = [];
+  const push = (i) => { if (i >= 0 && i < n && !w.includes(i)) w.push(i); };
+  push(u); push(u + 1); push(u + 2); push(u - 1); push(u + 3); push(u - 2);
+  return w;
+}
+
+function plan() {
+  const wanted = wantedUnits();
+  // 不要になったものを捨てる
+  for (const [i, c] of S.cache) {
+    if (!wanted.includes(i) || (c.hires && i !== S.unit)) { freeEntry(c); S.cache.delete(i); }
+  }
+  if (S.active && S.active.unit !== S.unit && !wanted.includes(S.active.unit)) cancelActive();
+  S.queue = wanted.filter((i) => !S.cache.has(i));
+  pump();
+}
+
+async function pump() {
+  if (S.running) return;
+  S.running = true;
+  try {
+    while (S.queue.length) {
+      const i = S.queue.shift();
+      if (S.cache.has(i)) continue;
+      const doc = S.doc;
+      const entry = await renderUnit(i, 1).catch((e) => {
+        if (!(e instanceof pdfjsLib.RenderingCancelledException)) console.error(e);
+        return null;
+      });
+      if (!entry || doc !== S.doc || !wantedUnits().includes(i)) { if (entry) freeEntry(entry); continue; }
+      S.cache.set(i, entry);
+      stage.append(entry.el);
+      if (i === S.unit) show();
+    }
+  } finally {
+    S.running = false;
+  }
+}
+
+// ユニット(1〜2ページ)を描画して要素を返す
+async function renderUnit(i, zoom, existingEl) {
+  const pages = S.units[i];
+  const [W, H] = stageSize();
+  const spread = pages.length === 2 || (isSpread());
+  const slotW = spread ? W / 2 : W;
+  const el = existingEl || document.createElement('div');
+  el.className = 'unit';
+  el.hidden = true;
+  el.style.flexDirection = S.rtl ? 'row-reverse' : 'row';
+  const canvases = [];
+  for (const p of pages) {
+    const page = await S.doc.getPage(p + 1);
+    const vp1 = page.getViewport({ scale: 1 });
+    const fit = Math.min(slotW / vp1.width, H / vp1.height);
+    let ratio = devicePixelRatio * zoom;
+    const cssW = vp1.width * fit, cssH = vp1.height * fit;
+    const px = cssW * ratio * cssH * ratio;
+    if (px > MAX_CANVAS_PIXELS) ratio *= Math.sqrt(MAX_CANVAS_PIXELS / px);
+    const viewport = page.getViewport({ scale: fit * ratio });
+    const cv = document.createElement('canvas');
+    cv.width = Math.floor(viewport.width);
+    cv.height = Math.floor(viewport.height);
+    cv.style.width = cssW + 'px';
+    cv.style.height = cssH + 'px';
+    const task = page.render({ canvas: cv, viewport });
+    S.active = { unit: i, task };
+    try {
+      await task.promise;
+    } catch (e) {
+      for (const c of canvases.concat(cv)) { c.width = 0; c.height = 0; }
+      throw e;
+    } finally {
+      if (S.active?.task === task) S.active = null;
+    }
+    canvases.push(cv);
+  }
+  el.append(...canvases);
+  return { el, canvases, hires: zoom > 1 };
+}
+
+function show() {
+  for (const [i, c] of S.cache) c.el.hidden = i !== S.unit;
+  const cur = S.cache.get(S.unit);
+  spinner.hidden = !!cur;
+  if (cur) applyZoom();
+  updatePageUI();
+}
+
+// ---------- 移動 ----------
+function go(i) {
+  i = Math.max(0, Math.min(S.units.length - 1, i));
+  if (i === S.unit) return;
+  resetZoom(false);
+  S.unit = i;
+  show();
+  plan();
+  savePosition();
+}
+const next = () => go(S.unit + 1);
+const prev = () => go(S.unit - 1);
+const leftAction = () => (S.rtl ? next() : prev());   // 画面左側の操作
+const rightAction = () => (S.rtl ? prev() : next());  // 画面右側の操作
+
+function jumpToPage(p) {
+  const target = S.pageToUnit[p];
+  if (target === S.unit) return;
+  S.backPage = S.units[S.unit][0];
+  go(target);
+  updateButtons();
+}
+
+backBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (S.backPage == null) return;
+  const p = S.backPage;
+  S.backPage = S.units[S.unit][0];
+  go(S.pageToUnit[p]);
+  updateButtons();
+});
+
+// ---------- UI ----------
+function pageText(unitIdx) {
+  const u = S.units[unitIdx] || [0];
+  const a = u[0] + 1, b = u[u.length - 1] + 1;
+  return (a === b ? `${a}` : `${a}-${b}`) + ` / ${S.numPages}`;
+}
+
+function updatePageUI() {
+  if (!dragging) slider.value = String(S.units[S.unit]?.[0] ?? 0);
+  pageLabel.textContent = pageText(S.unit);
+}
+
+function updateButtons() {
+  dirBtn.textContent = S.rtl ? '右綴じ' : '左綴じ';
+  spreadBtn.textContent = S.spread === 'auto' ? '見開き: 自動' : '見開き: なし';
+  if (S.backPage != null) {
+    backBtn.hidden = false;
+    backBtn.textContent = `↩ ${S.backPage + 1}`;
+  } else {
+    backBtn.hidden = true;
+  }
+}
+
+function setUI(on) {
+  reader.classList.toggle('ui', on);
+  if (on) updatePageUI();
+  else preview.hidden = true;
+}
+const uiVisible = () => reader.classList.contains('ui');
+
+function saveDefaults() { store.set('defaults', { rtl: S.rtl, spread: S.spread, cover: S.cover }); }
+
+dirBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  S.rtl = !S.rtl;
+  saveDefaults();
+  layout(S.units[S.unit][0], true);
+  savePosition();
+});
+spreadBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  S.spread = S.spread === 'auto' ? 'off' : 'auto';
+  saveDefaults();
+  layout(S.units[S.unit][0], true);
+  savePosition();
+});
+
+// スライダー：ドラッグ中は番号とプレビューだけ、離したら移動
+let dragging = false, previewTimer = 0, previewTask = null;
+slider.addEventListener('input', () => {
+  dragging = true;
+  const p = Number(slider.value);
+  pageLabel.textContent = `${p + 1} / ${S.numPages}`;
+  previewLabel.textContent = `${p + 1}`;
+  preview.hidden = false;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => renderPreview(p), 40);
+});
+slider.addEventListener('change', () => {
+  dragging = false;
+  clearTimeout(previewTimer);
+  if (previewTask) { try { previewTask.cancel(); } catch {} previewTask = null; }
+  preview.hidden = true;
+  jumpToPage(Number(slider.value));
+  updatePageUI();
+});
+for (const ev of ['pointerdown', 'touchstart']) slider.addEventListener(ev, (e) => e.stopPropagation());
+
+async function renderPreview(p) {
+  if (!S.doc) return;
+  if (previewTask) {
+    const t = previewTask;
+    previewTask = null;
+    try { t.cancel(); await t.promise; } catch {}
+  }
+  if (previewTask) return; // 待っている間に次の描画が始まった
+  try {
+    const page = await S.doc.getPage(p + 1);
+    if (Number(slider.value) !== p || !dragging) return;
+    const vp1 = page.getViewport({ scale: 1 });
+    const boxW = 150, boxH = 200;
+    const fit = Math.min(boxW / vp1.width, boxH / vp1.height);
+    const r = devicePixelRatio;
+    const viewport = page.getViewport({ scale: fit * r });
+    previewCanvas.width = Math.floor(viewport.width);
+    previewCanvas.height = Math.floor(viewport.height);
+    previewCanvas.style.width = vp1.width * fit + 'px';
+    previewCanvas.style.height = vp1.height * fit + 'px';
+    previewTask = page.render({ canvas: previewCanvas, viewport });
+    await previewTask.promise;
+  } catch (e) {
+    if (!(e instanceof pdfjsLib.RenderingCancelledException)) console.error(e);
+  }
+}
+
+// ---------- ズーム ----------
+function clampZoom() {
+  const [W, H] = stageSize();
+  Z.s = Math.max(1, Math.min(6, Z.s));
+  Z.x = Math.min(0, Math.max(W * (1 - Z.s), Z.x));
+  Z.y = Math.min(0, Math.max(H * (1 - Z.s), Z.y));
+}
+function applyZoom() {
+  const c = S.cache.get(S.unit);
+  if (!c) return;
+  c.el.style.transform = Z.s === 1 ? '' : `translate(${Z.x}px, ${Z.y}px) scale(${Z.s})`;
+}
+function resetZoom(apply = true) {
+  const wasZoomed = Z.s !== 1;
+  Z.s = 1; Z.x = 0; Z.y = 0;
+  applyZoom();
+  clearTimeout(hiresTimer);
+  // 高解像度版は通常版に戻す
+  if (wasZoomed) {
+    const c = S.cache.get(S.unit);
+    if (c?.hires) { freeEntry(c); S.cache.delete(S.unit); if (apply) { show(); plan(); } }
+  }
+}
+
+let hiresTimer = 0;
+function scheduleHires() {
+  clearTimeout(hiresTimer);
+  hiresTimer = setTimeout(async () => {
+    const i = S.unit, zoom = Z.s;
+    if (zoom <= 1.05) return;
+    const old = S.cache.get(i);
+    if (!old) return;
+    cancelActive();
+    try {
+      const entry = await renderUnit(i, zoom);
+      if (S.unit !== i || Math.abs(Z.s - zoom) > 0.01 || S.cache.get(i) !== old) { freeEntry(entry); return; }
+      freeEntry(old);
+      S.cache.set(i, entry);
+      stage.append(entry.el);
+      show();
+    } catch (e) {
+      if (!(e instanceof pdfjsLib.RenderingCancelledException)) console.error(e);
+    }
+    plan();
+  }, 250);
+}
+
+function zoomAt(s, cx, cy) {
+  // (cx, cy) の位置を固定したまま倍率を変える
+  const px = (cx - Z.x) / Z.s, py = (cy - Z.y) / Z.s;
+  Z.s = s;
+  Z.x = cx - px * s;
+  Z.y = cy - py * s;
+  clampZoom();
+  applyZoom();
+}
+
+// ---------- タッチ操作 ----------
+const pts = new Map();
+let g = null;
+let lastCenterTap = null, centerTimer = 0;
+
+function local(e) {
+  const r = stage.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+stage.addEventListener('pointerdown', (e) => {
+  stage.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, local(e));
+  if (pts.size === 1) {
+    const p = local(e);
+    g = { type: 'one', sx: p.x, sy: p.y, t: performance.now(), moved: false, zx: Z.x, zy: Z.y };
+  } else if (pts.size === 2) {
+    const [a, b] = [...pts.values()];
+    g = { type: 'pinch', d0: dist(a, b) || 1, m0: mid(a, b), s0: Z.s, x0: Z.x, y0: Z.y };
+  }
+});
+
+stage.addEventListener('pointermove', (e) => {
+  if (!pts.has(e.pointerId) || !g) return;
+  pts.set(e.pointerId, local(e));
+  if (g.type === 'pinch' && pts.size >= 2) {
+    const [a, b] = [...pts.values()];
+    const m = mid(a, b);
+    const s = Math.max(1, Math.min(6, g.s0 * dist(a, b) / g.d0));
+    const px = (g.m0.x - g.x0) / g.s0, py = (g.m0.y - g.y0) / g.s0;
+    Z.s = s; Z.x = m.x - px * s; Z.y = m.y - py * s;
+    clampZoom();
+    applyZoom();
+  } else if (g.type === 'one') {
+    const p = pts.get(e.pointerId);
+    const dx = p.x - g.sx, dy = p.y - g.sy;
+    if (Math.hypot(dx, dy) > 10) g.moved = true;
+    if (Z.s > 1 && g.moved) {
+      Z.x = g.zx + dx; Z.y = g.zy + dy;
+      clampZoom();
+      applyZoom();
+    }
+  }
+});
+
+function endPointer(e, cancelled) {
+  if (!pts.has(e.pointerId)) return;
+  const p = pts.get(e.pointerId);
+  pts.delete(e.pointerId);
+  if (!g) return;
+  if (g.type === 'pinch' || g.type === 'pinchEnd') {
+    // 指が1本ずつ離れても、最後の指が離れた時点で確定する
+    if (pts.size === 0) {
+      if (Z.s < 1.05) resetZoom(); else scheduleHires();
+      g = null;
+    } else {
+      g = { type: 'pinchEnd' };
+    }
+    return;
+  }
+  if (g.type === 'one' && !cancelled) {
+    const dx = p.x - g.sx, dy = p.y - g.sy, dt = performance.now() - g.t;
+    if (!g.moved && dt < 500) tap(p.x, p.y);
+    else if (g.moved && Z.s === 1 && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      if (uiVisible()) setUI(false);
+      dx < 0 ? rightAction() : leftAction();
+    } else if (g.moved && Z.s > 1) {
+      scheduleHires();
+    }
+  }
+  if (pts.size === 0) g = null;
+}
+stage.addEventListener('pointerup', (e) => endPointer(e, false));
+stage.addEventListener('pointercancel', (e) => endPointer(e, true));
+
+function tap(x, y) {
+  if (uiVisible()) { setUI(false); return; }
+  const [W] = stageSize();
+  const r = x / W;
+  if (r < TAP_EDGE) { leftAction(); return; }
+  if (r > 1 - TAP_EDGE) { rightAction(); return; }
+  // 中央：シングルタップでメニュー、ダブルタップでズーム
+  const now = performance.now();
+  if (lastCenterTap && now - lastCenterTap.t < DOUBLE_TAP_MS && Math.hypot(x - lastCenterTap.x, y - lastCenterTap.y) < 40) {
+    clearTimeout(centerTimer);
+    lastCenterTap = null;
+    if (Z.s > 1) resetZoom();
+    else { zoomAt(2.5, x, y); scheduleHires(); }
+    return;
+  }
+  lastCenterTap = { t: now, x, y };
+  clearTimeout(centerTimer);
+  centerTimer = setTimeout(() => { lastCenterTap = null; setUI(true); }, DOUBLE_TAP_MS);
+}
+
+// iOSのダブルタップ拡大・ピンチによるページ拡大を抑止
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('dblclick', (e) => e.preventDefault());
+
+// ---------- キーボード ----------
+document.addEventListener('keydown', (e) => {
+  if (reader.hidden) return;
+  switch (e.key) {
+    case 'ArrowLeft': leftAction(); break;
+    case 'ArrowRight': rightAction(); break;
+    case ' ': case 'PageDown': case 'ArrowDown': next(); break;
+    case 'PageUp': case 'ArrowUp': prev(); break;
+    case 'Home': go(0); break;
+    case 'End': go(S.units.length - 1); break;
+    case 'Escape': setUI(!uiVisible()); break;
+    default: return;
+  }
+  e.preventDefault();
+});
+
+document.addEventListener('visibilitychange', () => { if (document.hidden) savePosition(); });
+
+renderRecent();
+
+// テスト用フック
+window.__reader = { S, Z, go, jumpToPage, openFile };

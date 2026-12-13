@@ -1,0 +1,67 @@
+#!/bin/bash
+# このフォルダを GitHub Pages で公開する。
+# 使い方: ターミナルで  bash このファイルのパス  [リポジトリ名(省略時 pdf)]
+set -e
+cd "$(dirname "$0")"
+REPO="${1:-pdf}"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+# 1. git
+if ! xcode-select -p >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
+  say "git が入っていません。表示されるダイアログで「インストール」を押し、終わったらもう一度このコマンドを実行してください。"
+  xcode-select --install || true
+  exit 1
+fi
+
+# 2. GitHub CLI (gh)
+if ! command -v gh >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    say "GitHub CLI を入れます…"
+    brew install gh
+  else
+    say "GitHub CLI が必要です。https://cli.github.com/ から macOS 用をダウンロードして入れ、もう一度実行してください。"
+    open "https://cli.github.com/" || true
+    exit 1
+  fi
+fi
+
+# 3. GitHub にログイン（初回だけブラウザが開く）
+if ! gh auth status >/dev/null 2>&1; then
+  say "GitHub にログインします。表示される8桁のコードをコピーしてから Enter を押し、開いたブラウザに貼り付けてください。"
+  gh auth login --hostname github.com --git-protocol https --web
+fi
+gh auth setup-git >/dev/null 2>&1 || true
+USER_NAME="$(gh api user -q .login)"
+
+# 4. コミットして push
+if [ ! -d .git ]; then git init -q -b main; fi
+git add -A
+git -c user.name="$USER_NAME" -c user.email="$USER_NAME@users.noreply.github.com" \
+  commit -q -m "PDF reader $(date '+%Y-%m-%d %H:%M')" || true
+
+if gh repo view "$USER_NAME/$REPO" >/dev/null 2>&1; then
+  say "既存のリポジトリ $USER_NAME/$REPO に送ります…"
+  git remote get-url origin >/dev/null 2>&1 || git remote add origin "https://github.com/$USER_NAME/$REPO.git"
+  git push -u origin main
+else
+  say "リポジトリ $USER_NAME/$REPO を作って送ります…"
+  gh repo create "$REPO" --public --source=. --remote=origin --push
+fi
+
+# 5. GitHub Pages を有効化（すでに有効なら何もしない）
+gh api -X POST "repos/$USER_NAME/$REPO/pages" \
+  -f "source[branch]=main" -f "source[path]=/" >/dev/null 2>&1 || true
+
+# 6. 公開が終わるのを待つ（最大3分）
+URL="https://$USER_NAME.github.io/$REPO/"
+say "公開の準備中です（1〜2分かかります）…"
+for i in $(seq 1 36); do
+  if curl -fsI "$URL" >/dev/null 2>&1; then
+    say "公開されました: $URL"
+    say "iPad の Safari でこのアドレスを開き、共有ボタン →「ホーム画面に追加」してください。"
+    exit 0
+  fi
+  sleep 5
+done
+say "まだ準備中のようです。数分後に $URL を開いてみてください。"
