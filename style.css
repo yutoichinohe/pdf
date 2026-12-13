@@ -312,3 +312,58 @@ body.downloading #home { padding-bottom: 140px; }
 }
 #preview-canvas { display: block; margin: 0 auto; background: #fff; }
 #preview-label { margin-top: 6px; font-size: 13px; color: #ccc; font-variant-numeric: tabular-nums; }
+
+/* ---------- ホーム画面のレイアウト：画面の高さに収め、各リストを中でスクロール ---------- */
+#home {
+  overflow: hidden;
+  padding: calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-right) + 20px)
+           calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 20px);
+}
+body.downloading #home { padding-bottom: calc(env(safe-area-inset-bottom) + 110px); }
+.home-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.home-inner > * { flex: none; }
+.home-inner .msg { margin: 8px 0 0; }
+
+/* 中でスクロールするリスト */
+#recent, #saved-list, #shelf-list {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+#recent { max-height: min(26vh, 230px); margin-top: 14px; }
+#saved-list { max-height: min(26vh, 230px); }
+#saved { margin-top: 18px; }
+
+/* Macの本棚は残りの高さをすべて使う */
+#shelf {
+  flex: 1 1 auto;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  margin-top: 22px;
+}
+#shelf > * { flex: none; }
+#shelf #shelf-list { flex: 1 1 auto; min-height: 0; }
+#shelf-filter { flex: none; }
+
+/* リスト内の見出し・現在地はスクロールしても上に残す */
+#recent .head,
+#shelf-list li.crumbs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #000;
+}
+
+/* 画面が低いとき（iPhone・iPad横向き）は、上の2つのリストを縮めて本棚の高さを確保する */
+#recent { flex: 0 1 auto; min-height: 44px; }
+#saved { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#saved > * { flex: none; }
+#saved #saved-list { flex: 0 1 auto; min-height: 0; }
+#shelf { flex: 1 0 45vh; }
+#recent, #saved #saved-list { max-height: min(20vh, 230px); }
