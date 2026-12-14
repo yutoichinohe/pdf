@@ -2,7 +2,7 @@
 // 起動は手元のキャッシュから即座に行い、裏で新しい版を確認する。
 // アプリ本体が変わっていたら画面に知らせ、タップで新しい版に切り替える。
 // VERSION は publish.sh が公開のたびに書き換える。sw.js が変わることで、端末側が新しい版を確実に取り込む
-const VERSION = '20261214-1610';
+const VERSION = '20261214-2214';
 const CACHE = 'pdf-reader-' + VERSION;
 // 中身を比べて更新を知らせる対象（アプリ本体）
 const WATCH = /(\/|index\.html|app\.js|style\.css)$/;

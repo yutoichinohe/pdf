@@ -37,7 +37,8 @@
       </div>
       <form id="saved-form" hidden>
         <div class="limits">
-          <label>容量の上限 <input id="lim-gb" type="number" min="0.1" step="0.1" inputmode="decimal"> GB</label>
+          <label>最大 <input id="lim-books" type="number" min="1" max="9999" step="1" inputmode="numeric"> 冊</label>
+          <label><input id="lim-gb" type="number" min="0.1" step="0.1" inputmode="decimal"> GB まで</label>
           <button type="submit" class="pill">保存</button>
         </div>
         <p id="storage-info" class="shelf-msg"></p>
@@ -48,25 +49,15 @@
 
     <section id="shelf">
       <div class="shelf-head">
-        <button id="server-pick" class="server-pick">
-          <span id="server-dot" class="dot"></span><span id="server-name">サーバー</span><span class="caret">▾</span>
-        </button>
-        <span class="spacer"></span>
-        <button id="shelf-reload" class="link">再接続</button>
+        <span class="shelf-title">Macの本棚</span>
+        <button id="shelf-reload" class="link">更新</button>
+        <button id="shelf-setup" class="link">設定</button>
       </div>
-      <div id="server-panel" hidden>
-        <ul id="server-list"></ul>
-        <form id="server-form" hidden>
-          <input id="server-name-in" type="text" placeholder="名前（例: 自宅、職場）" autocorrect="off" spellcheck="false">
-          <input id="server-url-in" type="url" inputmode="url" placeholder="install.sh が表示したアドレス"
-                 autocapitalize="off" autocorrect="off" spellcheck="false">
-          <div class="form-row">
-            <button type="submit" class="pill">保存</button>
-            <button type="button" id="server-cancel" class="link">キャンセル</button>
-          </div>
-        </form>
-        <button id="server-add" class="link">＋ サーバーを追加</button>
-      </div>
+      <form id="shelf-form" hidden>
+        <input id="shelf-url" type="url" inputmode="url" placeholder="https://xxxx.ts.net"
+               autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button type="submit" class="pill">保存</button>
+      </form>
       <input id="shelf-filter" type="search" placeholder="絞り込み" autocapitalize="off" autocorrect="off" spellcheck="false" hidden>
       <p id="shelf-msg" class="shelf-msg"></p>
       <ul id="shelf-list"></ul>

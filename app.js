@@ -1211,14 +1211,25 @@ const hadController = !!sw?.controller;
 
 function askVersion() { sw?.controller?.postMessage({ type: 'version' }); }
 
+// 右下には「今表示している画面の版」を出す。新しい版が届いても、切り替えるまでは書き換えない
+let pageVersion = null;
+function showUpdateReady(newVersion) {
+  updateBtn.hidden = false;
+  if (pageVersion && newVersion && newVersion !== pageVersion) {
+    verEl.textContent = `版 ${pageVersion}（新しい版 ${newVersion} が届いています）`;
+  }
+}
 sw?.addEventListener('message', (e) => {
-  if (e.data?.type === 'update-ready') updateBtn.hidden = false;
-  if (e.data?.type === 'version') verEl.textContent = '版 ' + e.data.version;
+  if (e.data?.type === 'update-ready') showUpdateReady();
+  if (e.data?.type === 'version') {
+    if (!pageVersion) { pageVersion = e.data.version; verEl.textContent = '版 ' + pageVersion; }
+    else if (e.data.version !== pageVersion) showUpdateReady(e.data.version);
+  }
 });
 // 新しい版のサービスワーカーが有効になった＝新しい版が届いた
 sw?.addEventListener('controllerchange', () => {
   if (hadController) updateBtn.hidden = false;
-  askVersion();
+  askVersion(); // 届いた版の番号を聞く（表示中の版の番号は変えない）
 });
 updateBtn.addEventListener('click', () => location.reload());
 
