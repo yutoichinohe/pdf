@@ -49,8 +49,9 @@ const store = {
 
 // ---------- アプリ内の保存（最近読んだ本のコピー） ----------
 // 「ファイル」アプリには何も作らず、このアプリ専用の保存領域(IndexedDB)にだけ置く
-// 保存の上限（ホーム画面の「上限」で変更可）。超えたら最後に読んだのが古いものから消す
-const LIBRARY = Object.assign({ maxBooks: 10, maxBytes: 2 * 1024 ** 3 }, store.get('library', {}));
+// 保存した本は自分で消すまで残す。容量の上限は目安で、90%を超えると表示が赤くなる（ホーム画面の「上限」で変更可）
+const LIBRARY = { maxBytes: store.get('library', {}).maxBytes || 5 * 1024 ** 3 };
+const savedBytes = () => store.get('recent', []).filter((r) => r.cached).reduce((a, r) => a + (r.bytes || 0), 0);
 
 const db = {
   p: null,
@@ -88,28 +89,10 @@ async function keepCopy(key, blob) {
     navigator.storage?.persist?.().catch(() => {});
     await db.put(key, blob);
     patchRecent(key, { cached: true, bytes: blob.size });
-    await trimLibrary(key);
   } catch (e) {
     console.warn('アプリ内に保存できませんでした', e);
     patchRecent(key, { cached: false });
   }
-}
-
-async function trimLibrary(keepKey) {
-  const list = store.get('recent', []);
-  let count = 0, bytes = 0, removed = 0;
-  for (const r of list) {
-    if (!r.cached) continue;
-    if (r.key === keepKey || (count < LIBRARY.maxBooks && bytes + (r.bytes || 0) <= LIBRARY.maxBytes)) {
-      count++; bytes += r.bytes || 0;
-    } else {
-      await db.del(r.key).catch(() => {});
-      r.cached = false;
-      removed++;
-    }
-  }
-  store.set('recent', list);
-  return removed;
 }
 
 async function removeRecent(key) {
@@ -141,6 +124,7 @@ async function openRecent(r) {
 function renderRecent() {
   const list = store.get('recent', []);
   recentList.replaceChildren();
+  renderSaved();
   if (!list.length) return;
   const head = document.createElement('li');
   head.className = 'head';
@@ -152,14 +136,13 @@ function renderRecent() {
     const n = document.createElement('span'); n.className = 'name'; n.textContent = r.name;
     const p = document.createElement('span'); p.className = 'pos';
     const onMac = !r.cached && shelf.books.some((b) => keyOf(b.name, b.size) === r.key);
-    p.textContent = (r.cached ? '' : onMac ? 'Macから · ' : '選び直し · ') + `${r.page + 1} / ${r.total}`;
+    p.textContent = (r.cached ? '' : onMac ? `${currentServer()?.name || 'サーバー'}から · ` : '選び直し · ') + `${r.page + 1} / ${r.total}`;
     const x = document.createElement('button'); x.className = 'del'; x.textContent = '✕'; x.setAttribute('aria-label', '一覧から削除');
     x.addEventListener('click', (e) => { e.stopPropagation(); removeRecent(r.key); });
     li.addEventListener('click', () => openRecent(r));
     li.append(n, p, x);
     recentList.append(li);
   }
-  renderSaved();
 }
 
 function touchRecent() {
@@ -182,7 +165,7 @@ function savePosition() {
 
 // ---------- ローカルに保存済み ----------
 const savedList = $('saved-list'), savedTitle = $('saved-title'), savedMsg = $('saved-msg');
-const savedForm = $('saved-form'), limBooks = $('lim-books'), limGb = $('lim-gb'), storageInfo = $('storage-info');
+const savedForm = $('saved-form'), limGb = $('lim-gb'), storageInfo = $('storage-info');
 
 function bytesText(bytes) {
   const mb = bytes / 1048576;
@@ -192,7 +175,11 @@ function bytesText(bytes) {
 function renderSaved() {
   const saved = store.get('recent', []).filter((r) => r.cached);
   const total = saved.reduce((a, r) => a + (r.bytes || 0), 0);
-  savedTitle.textContent = `ローカルに保存済み  ${saved.length}冊・${bytesText(total)}（上限 ${LIBRARY.maxBooks}冊・${+(LIBRARY.maxBytes / 1024 ** 3).toFixed(1)} GB）`;
+  const ratio = total / LIBRARY.maxBytes;
+  savedTitle.textContent = `ローカルに保存済み  ${saved.length}冊・${bytesText(total)} / 上限 ${bytesText(LIBRARY.maxBytes)}（${Math.round(ratio * 100)}%）`
+    + (ratio >= 1 ? '  上限を超えています' : ratio >= 0.9 ? '  残りわずか' : '');
+  savedTitle.classList.toggle('warn', ratio >= 0.9 && ratio < 1);
+  savedTitle.classList.toggle('over', ratio >= 1);
   const open = store.get('savedOpen', false);
   $('saved-toggle').textContent = open ? '閉じる' : '一覧';
   savedList.hidden = !open;
@@ -207,7 +194,7 @@ function renderSaved() {
     const li = document.createElement('li');
     const n = document.createElement('span'); n.className = 'name'; n.textContent = r.name;
     const i = document.createElement('span'); i.className = 'info';
-    i.textContent = `${r.page + 1} / ${r.total} · ${bytesText(r.bytes || 0)}`;
+    i.textContent = `${r.page + 1} / ${r.total} · ${bytesText(r.bytes || 0)}` + (r.from ? ` · ${r.from}から` : '');
     const d = document.createElement('button'); d.className = 'del'; d.textContent = '削除';
     d.addEventListener('click', (e) => { e.stopPropagation(); deleteCopy(r.key); });
     li.addEventListener('click', () => openRecent(r));
@@ -240,7 +227,6 @@ $('saved-toggle').addEventListener('click', () => {
 $('saved-setup').addEventListener('click', async () => {
   savedForm.hidden = !savedForm.hidden;
   if (savedForm.hidden) return;
-  limBooks.value = LIBRARY.maxBooks;
   limGb.value = +(LIBRARY.maxBytes / 1024 ** 3).toFixed(1);
   storageInfo.textContent = '';
   try {
@@ -251,67 +237,185 @@ $('saved-setup').addEventListener('click', async () => {
 
 savedForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const books = Math.max(1, Math.round(Number(limBooks.value) || LIBRARY.maxBooks));
   const gb = Math.max(0.1, Number(limGb.value) || LIBRARY.maxBytes / 1024 ** 3);
-  LIBRARY.maxBooks = books;
   LIBRARY.maxBytes = Math.round(gb * 1024 ** 3);
-  store.set('library', { maxBooks: LIBRARY.maxBooks, maxBytes: LIBRARY.maxBytes });
-  const removed = await trimLibrary();
+  store.set('library', { maxBytes: LIBRARY.maxBytes });
   savedForm.hidden = true;
   renderRecent();
-  renderShelf();
-  savedMsg.textContent = removed ? `上限に合わせて、古い${removed}冊のコピーを削除しました` : '上限を変更しました';
+  savedMsg.textContent = '上限を変更しました（保存済みの本は消えません）';
 });
 
-// ---------- Macの本棚 ----------
+// ---------- 本棚サーバー（自宅・職場など） ----------
 const keyOf = (name, size) => name.normalize('NFC') + '|' + size;
-const shelfUrlInput = $('shelf-url'), shelfForm = $('shelf-form'), shelfMsg = $('shelf-msg');
-const shelfList = $('shelf-list'), shelfFilter = $('shelf-filter');
-const shelf = { url: store.get('macUrl', ''), books: [], busy: false, loaded: false, dir: store.get('shelfDir', '') };
+const shelfMsg = $('shelf-msg'), shelfList = $('shelf-list'), shelfFilter = $('shelf-filter');
+const serverPanel = $('server-panel'), serverListEl = $('server-list'), serverForm = $('server-form');
+const serverNameIn = $('server-name-in'), serverUrlIn = $('server-url-in'), serverDot = $('server-dot');
 
-function normalizeUrl(u) {
-  u = u.trim().replace(/\/+$/, '');
-  if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
-  return u;
+// 以前の「Macのアドレス」1件だけの設定を、サーバー一覧に引き継ぐ
+if (!store.get('servers', null)) {
+  const old = store.get('macUrl', '');
+  store.set('servers', old ? [{ id: 's1', name: '自宅', base: old, token: '' }] : []);
+  if (old) { store.set('serverId', 's1'); store.set('shelfDir:s1', store.get('shelfDir', '')); }
 }
 
-$('shelf-setup').addEventListener('click', () => {
-  shelfForm.hidden = !shelfForm.hidden;
-  shelfUrlInput.value = shelf.url;
-  if (!shelfForm.hidden) shelfUrlInput.focus();
+const shelf = { books: [], busy: false, loadedFor: null, dir: '', seq: 0 };
+const servers = () => store.get('servers', []);
+const currentServer = () => servers().find((x) => x.id === store.get('serverId', '')) || null;
+shelf.dir = store.get('shelfDir:' + (currentServer()?.id || ''), '');
+
+// install.sh が表示したアドレス（合言葉 ?t=… 付きのこともある）を、接続先と合言葉に分ける
+function parseServerUrl(input) {
+  let u = input.trim();
+  if (!u) return null;
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  try {
+    const url = new URL(u);
+    const token = url.searchParams.get('t') || '';
+    const base = (url.origin + url.pathname).replace(/\/+$/, '');
+    return { base, token };
+  } catch {
+    return null;
+  }
+}
+function apiUrl(server, path, params = {}) {
+  const q = new URLSearchParams(params);
+  if (server.token) q.set('t', server.token);
+  const qs = q.toString();
+  return server.base + path + (qs ? '?' + qs : '');
+}
+const hostOf = (base) => { try { return new URL(base).host; } catch { return base; } };
+
+function renderServerHead() {
+  const cur = currentServer();
+  $('server-name').textContent = cur ? cur.name : 'サーバーを選ぶ';
+}
+
+function renderServerList() {
+  const cur = currentServer();
+  serverListEl.replaceChildren();
+  for (const sv of servers()) {
+    const li = document.createElement('li');
+    const c = document.createElement('span'); c.className = 'check'; c.textContent = sv.id === cur?.id ? '✓' : '';
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = sv.name;
+    const h = document.createElement('span'); h.className = 'host'; h.textContent = hostOf(sv.base) + (sv.token ? '（合言葉あり）' : '');
+    const ed = document.createElement('button'); ed.textContent = '編集';
+    ed.addEventListener('click', (e) => { e.stopPropagation(); openServerForm(sv); });
+    const del = document.createElement('button'); del.textContent = '削除';
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!confirm(`サーバー「${sv.name}」を一覧から外しますか？（ダウンロード済みの本は残ります）`)) return;
+      store.set('servers', servers().filter((x) => x.id !== sv.id));
+      if (store.get('serverId', '') === sv.id) selectServer(servers()[0]?.id || '');
+      renderServerList();
+    });
+    li.append(c, n, h, ed, del);
+    li.addEventListener('click', () => { selectServer(sv.id); serverPanel.hidden = true; });
+    serverListEl.append(li);
+  }
+  if (!servers().length) {
+    const li = document.createElement('li');
+    li.style.cursor = 'default';
+    li.textContent = 'まだありません';
+    li.style.color = '#666';
+    serverListEl.append(li);
+  }
+}
+
+let editingId = null;
+function openServerForm(sv) {
+  editingId = sv?.id || null;
+  serverNameIn.value = sv?.name || '';
+  serverUrlIn.value = sv ? sv.base + (sv.token ? '/?t=' + sv.token : '') : '';
+  serverForm.hidden = false;
+  $('server-add').hidden = true;
+  (sv ? serverUrlIn : serverNameIn).focus();
+}
+function closeServerForm() {
+  serverForm.hidden = true;
+  $('server-add').hidden = false;
+  editingId = null;
+}
+
+$('server-pick').addEventListener('click', () => {
+  serverPanel.hidden = !serverPanel.hidden;
+  closeServerForm();
+  if (!serverPanel.hidden) renderServerList();
+});
+$('server-add').addEventListener('click', () => openServerForm(null));
+$('server-cancel').addEventListener('click', closeServerForm);
+serverForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const parsed = parseServerUrl(serverUrlIn.value);
+  if (!parsed) { serverUrlIn.focus(); return; }
+  const name = serverNameIn.value.trim() || hostOf(parsed.base);
+  const list = servers();
+  let id = editingId;
+  if (id) {
+    Object.assign(list.find((x) => x.id === id), { name, ...parsed });
+  } else {
+    id = 's' + Date.now();
+    list.push({ id, name, ...parsed });
+  }
+  store.set('servers', list);
+  closeServerForm();
+  serverPanel.hidden = true;
+  selectServer(id, true);
 });
 $('shelf-reload').addEventListener('click', () => loadShelf());
-shelfForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  shelf.url = normalizeUrl(shelfUrlInput.value);
-  store.set('macUrl', shelf.url);
-  shelfForm.hidden = true;
-  loadShelf();
-});
 shelfFilter.addEventListener('input', () => renderShelf());
 
-async function loadShelf() {
-  if (!shelf.url) {
+function selectServer(id, force = false) {
+  const changed = id !== store.get('serverId', '');
+  store.set('serverId', id);
+  if (changed || force) {
     shelf.books = [];
+    shelf.loadedFor = null;
+    shelf.dir = store.get('shelfDir:' + id, '');
+    shelfFilter.value = '';
+  }
+  renderServerHead();
+  loadShelf();
+}
+
+async function loadShelf() {
+  const sv = currentServer();
+  renderServerHead();
+  const seq = ++shelf.seq; // 途中でサーバーを切り替えたら、古い結果は捨てる
+  if (!sv) {
+    shelf.books = [];
+    serverDot.className = 'dot';
     renderShelf();
-    shelfMsg.textContent = '「設定」でMacのアドレスを入れると、Macの本棚フォルダのPDFがここに並びます';
+    renderRecent();
+    shelfMsg.textContent = servers().length
+      ? '上の ▾ から、今いる場所のサーバーを選んでください'
+      : '上の ▾ →「サーバーを追加」で、Macの本棚のアドレスを登録してください';
     return;
   }
-  shelfMsg.textContent = '読み込み中…';
+  serverDot.className = 'dot wait';
+  shelfMsg.textContent = `「${sv.name}」に接続中…`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
-    const res = await fetch(shelf.url + '/list', { signal: ctrl.signal, cache: 'no-store' });
+    const res = await fetch(apiUrl(sv, '/list'), { signal: ctrl.signal, cache: 'no-store' });
+    if (res.status === 401) throw Object.assign(new Error('token'), { kind: 'token' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const j = await res.json();
+    if (seq !== shelf.seq) return;
     shelf.books = j.books || [];
-    shelf.loaded = true;
+    shelf.loadedFor = sv.id;
+    serverDot.className = 'dot ok';
     shelfMsg.textContent = shelf.books.length ? '' : '本棚フォルダにPDFがありません';
   } catch (e) {
+    if (seq !== shelf.seq) return;
     console.warn(e);
-    shelfMsg.textContent = shelf.loaded
-      ? 'Macに接続できません（前回の一覧を表示中）'
-      : 'Macに接続できません。Macが起きているか、この端末とMacのTailscaleがオンか確認してください';
+    serverDot.className = 'dot ng';
+    const hint = e.kind === 'token'
+      ? '合言葉が違います。install.sh が表示したアドレスを「編集」で貼り直してください'
+      : sv.token
+        ? '同じネットワークにいるか、Macが起きているか、証明書を信頼済みか確認してください'
+        : 'Macが起きているか、この端末とMacのTailscaleがオンか確認してください';
+    if (shelf.loadedFor !== sv.id) shelf.books = [];
+    shelfMsg.textContent = `「${sv.name}」に接続できません。${hint}` + (shelf.books.length ? '（前回の一覧を表示中）' : '');
   } finally {
     clearTimeout(timer);
   }
@@ -378,7 +482,7 @@ function renderBreadcrumb() {
 
 function setShelfDir(dir) {
   shelf.dir = dir;
-  store.set('shelfDir', dir);
+  store.set('shelfDir:' + (currentServer()?.id || ''), dir);
   shelfFilter.value = '';
   renderShelf();
 }
@@ -475,6 +579,9 @@ async function openFromShelf(b, row = null) {
   const key = keyOf(b.name, b.size);
   const rec = store.get('recent', []).find((r) => r.key === key);
   if (rec?.cached) { openRecent(rec); return; }
+  // 容量の上限を超えるときは確認する（自動では消さない）
+  if (savedBytes() + b.size > LIBRARY.maxBytes &&
+      !confirm(`ダウンロードすると保存容量の上限（${bytesText(LIBRARY.maxBytes)}）を超えます。続けますか？\n（「ローカルに保存済み」から不要な本を削除するか、「上限」を変更できます）`)) return;
   shelf.busy = true;
   const label = b.name.replace(/\.pdf$/i, '');
   dl.ctrl = new AbortController();
@@ -482,7 +589,8 @@ async function openFromShelf(b, row = null) {
   if (row) row.classList.add('loading');
   msg.textContent = '';
   try {
-    const res = await fetch(shelf.url + '/file?path=' + encodeURIComponent(b.path), { cache: 'no-store', signal: dl.ctrl.signal });
+    const sv = currentServer();
+    const res = await fetch(apiUrl(sv, '/file', { path: b.path }), { cache: 'no-store', signal: dl.ctrl.signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const total = Number(res.headers.get('Content-Length')) || b.size;
     const reader = res.body.getReader();
@@ -501,6 +609,7 @@ async function openFromShelf(b, row = null) {
     dl.detail.textContent = '開いています…';
     const blob = new Blob(chunks, { type: 'application/pdf' });
     await openFile(blob, b.name, false);
+    patchRecent(S.key, { from: sv.name }); // どのサーバーから持ってきたか
   } catch (e) {
     // 下のバーに結果を少しのあいだ出してから閉じる（一覧を下までスクロールしていても見えるように）
     const aborted = e?.name === 'AbortError';
@@ -603,8 +712,6 @@ async function openFile(file, fileName = file.name, fromCache = false) {
     if (!fromCache) {
       const known = store.get('recent', []).find((r) => r.key === S.key);
       if (!known?.cached) keepCopy(S.key, file);
-    } else {
-      trimLibrary(S.key);
     }
   } catch (e) {
     console.error(e);
@@ -1145,4 +1252,4 @@ askVersion();
 checkForUpdate();
 
 // テスト用フック
-window.__reader = { S, Z, go, jumpToPage, openFile, LIBRARY, db, shelf, loadShelf };
+window.__reader = { S, Z, go, jumpToPage, openFile, LIBRARY, db, shelf, loadShelf, selectServer, parseServerUrl };
