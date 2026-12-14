@@ -35,18 +35,29 @@ gh auth setup-git >/dev/null 2>&1 || true
 USER_NAME="$(gh api user -q .login)"
 
 # 4. コミットして push
+# 自宅・職場など複数の Mac から公開してよい。このフォルダの中身を「最新」として GitHub の上に重ねる
+# （最後に公開した Mac の中身が公開される）
 if [ ! -d .git ]; then git init -q -b main; fi
+git branch -M main 2>/dev/null || true
+REPO_EXISTS=no
+gh repo view "$USER_NAME/$REPO" >/dev/null 2>&1 && REPO_EXISTS=yes
+if [ "$REPO_EXISTS" = yes ]; then
+  git remote get-url origin >/dev/null 2>&1 || git remote add origin "https://github.com/$USER_NAME/$REPO.git"
+  if git fetch -q origin main 2>/dev/null; then
+    git reset -q --soft origin/main   # 履歴だけ GitHub に合わせる（手元のファイルはそのまま）
+  fi
+fi
+
 # 版の番号を付ける（sw.js が変わることで、iPhone/iPad 側が新しい版を確実に取り込む）
 STAMP="$(date '+%Y%m%d-%H%M')"
 perl -pi -e "s/^const VERSION = '.*?';/const VERSION = '$STAMP';/" sw.js
-say "版 $STAMP として公開します"
+say "版 $STAMP として公開します（$(scutil --get ComputerName 2>/dev/null || hostname -s) から）"
 git add -A
 git -c user.name="$USER_NAME" -c user.email="$USER_NAME@users.noreply.github.com" \
-  commit -q -m "PDF reader $(date '+%Y-%m-%d %H:%M')" || true
+  commit -q -m "PDF reader $STAMP" || true
 
-if gh repo view "$USER_NAME/$REPO" >/dev/null 2>&1; then
-  say "既存のリポジトリ $USER_NAME/$REPO に送ります…"
-  git remote get-url origin >/dev/null 2>&1 || git remote add origin "https://github.com/$USER_NAME/$REPO.git"
+if [ "$REPO_EXISTS" = yes ]; then
+  say "リポジトリ $USER_NAME/$REPO に送ります…"
   git push -u origin main
 else
   say "リポジトリ $USER_NAME/$REPO を作って送ります…"
